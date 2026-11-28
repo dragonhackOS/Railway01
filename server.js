@@ -6,6 +6,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const multer = require("multer");
 const { execFileSync } = require("child_process");
+const { Jimp, JimpMime } = require("jimp");
 
 const {
   readConfig,
@@ -19,9 +20,21 @@ const {
   registrarIntentoFallido,
   registrarAccesoExitoso,
   bloqueoActivo,
+  registrarIntentoIp,
+  ipBaneada,
+  banearIp,
+  desbanearIp,
   DEFAULT_CONFIG,
 } = require("./lib/config");
-const { loginPage, dashboardPage, editorPage, historialPage, imagenesPage, maintenancePage } = require("./lib/templates");
+const {
+  loginPage,
+  dashboardPage,
+  editorPage,
+  historialPage,
+  imagenesPage,
+  securityPage,
+  maintenancePage,
+} = require("./lib/templates");
 
 const ARCHIVOS_EDITABLES = [
   "pages_index.py",
@@ -126,6 +139,40 @@ function nombreSeguro(nombre) {
   return path.basename(nombre).replace(/[^a-zA-Z0-9._-]/g, "-");
 }
 
+const ANCHO_MAXIMO_IMAGEN = 1600;
+const CALIDAD_JPEG = 80;
+
+async function optimizarImagen(buffer, extension) {
+  if (![".jpg", ".jpeg", ".png"].includes(extension)) {
+    return { buffer, optimizado: false };
+  }
+  try {
+    const imagen = await Jimp.read(buffer);
+    if (imagen.bitmap.width > ANCHO_MAXIMO_IMAGEN) {
+      imagen.resize({ w: ANCHO_MAXIMO_IMAGEN });
+    }
+    const mime = extension === ".png" ? JimpMime.png : JimpMime.jpeg;
+    const opciones = mime === JimpMime.jpeg ? { quality: CALIDAD_JPEG } : undefined;
+    const bufferFinal = await imagen.getBuffer(mime, opciones);
+    return { buffer: bufferFinal, optimizado: true };
+  } catch (error) {
+    return { buffer, optimizado: false };
+  }
+}
+
+const PAGINAS_SITEMAP = [
+  "/",
+  "/formacion.html",
+  "/formacion/seminario-menor.html",
+  "/formacion/catecumenal.html",
+  "/formacion/discipular.html",
+  "/formacion/configurativa.html",
+  "/formacion/semfam.html",
+  "/actividades.html",
+  "/donativos.html",
+  "/contacto.html",
+];
+
 const subidaImagen = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024 },
@@ -134,6 +181,16 @@ const subidaImagen = multer({
 const app = express();
 const PORT = process.env.PORT || 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+
+app.set("trust proxy", 1);
+
+app.use((req, res, next) => {
+  const config = readConfig();
+  if (ipBaneada(config, req.ip)) {
+    return res.status(403).send("Acceso denegado.");
+  }
+  next();
+});
 
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
@@ -181,6 +238,7 @@ app.post("/admin/login", (req, res) => {
   const valid = config.adminPasswordHash && bcrypt.compareSync(password, config.adminPasswordHash);
   if (!valid) {
     registrarIntentoFallido(config);
+    registrarIntentoIp(config, req.ip, false, "/admin/login");
     const minutosNuevoBloqueo = bloqueoActivo(config);
     logActivity(config, minutosNuevoBloqueo ? "Se bloqueó el acceso por varios intentos fallidos." : "Intento de acceso fallido.");
     writeConfig(config);
@@ -190,6 +248,7 @@ app.post("/admin/login", (req, res) => {
     return res.status(401).send(loginPage(mensaje));
   }
   registrarAccesoExitoso(config);
+  registrarIntentoIp(config, req.ip, true, "/admin/login");
   logActivity(config, "Inicio de sesión de administrador.");
   writeConfig(config);
   req.session.isAdmin = true;
@@ -265,6 +324,72 @@ app.post("/admin/config/redes", requireAdmin, (req, res) => {
   writeConfig(config);
   setFlash(req, "ok", "Redes sociales actualizadas.");
   res.redirect("/admin");
+});
+
+app.post("/admin/config/seo", requireAdmin, (req, res) => {
+  const config = readConfig();
+  if (!config.seo) config.seo = { ...DEFAULT_CONFIG.seo };
+  config.seo.baseUrl = (req.body.baseUrl || "").trim().replace(/\/+$/, "");
+  config.seo.robotsTxt = (req.body.robotsTxt || "").trim() || DEFAULT_CONFIG.seo.robotsTxt;
+  config.seo.googleAnalyticsId = (req.body.googleAnalyticsId || "").trim();
+  config.seo.metaPixelId = (req.body.metaPixelId || "").trim();
+  touchUpdatedAt(config, "seo");
+  logActivity(config, "Se actualizó la configuración de SEO y analítica.");
+  writeConfig(config);
+  setFlash(req, "ok", "Configuración de SEO y analítica actualizada.");
+  res.redirect("/admin");
+});
+
+app.get("/sitemap.xml", (req, res) => {
+  const config = readConfig();
+  const baseUrl = (config.seo && config.seo.baseUrl) || `${req.protocol}://${req.get("host")}`;
+  const urls = PAGINAS_SITEMAP.map((ruta) => `<url><loc>${baseUrl}${ruta}</loc></url>`).join("");
+  res.setHeader("Content-Type", "application/xml");
+  res.send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`);
+});
+
+app.get("/robots.txt", (req, res) => {
+  const config = readConfig();
+  const baseUrl = (config.seo && config.seo.baseUrl) || `${req.protocol}://${req.get("host")}`;
+  const robotsTxt = (config.seo && config.seo.robotsTxt) || DEFAULT_CONFIG.seo.robotsTxt;
+  res.setHeader("Content-Type", "text/plain");
+  res.send(`${robotsTxt}\nSitemap: ${baseUrl}/sitemap.xml\n`);
+});
+
+app.get("/admin/seguridad", requireAdmin, (req, res) => {
+  const config = readConfig();
+  const flash = req.session.flash || null;
+  req.session.flash = null;
+  res.send(securityPage((config.security && config.security.ipLog) || [], (config.security && config.security.bannedIps) || [], flash));
+});
+
+app.post("/admin/seguridad/banear", requireAdmin, (req, res) => {
+  const ip = (req.body.ip || "").trim();
+  const motivo = (req.body.motivo || "").trim();
+  if (!ip) {
+    setFlash(req, "error", "Ingresa una IP válida.");
+    return res.redirect("/admin/seguridad");
+  }
+  if (ip === req.ip) {
+    setFlash(req, "error", "No puedes banear tu propia IP actual.");
+    return res.redirect("/admin/seguridad");
+  }
+  const config = readConfig();
+  const agregada = banearIp(config, ip, motivo);
+  logActivity(config, agregada ? `Se baneó la IP ${ip}.` : `La IP ${ip} ya estaba baneada.`);
+  writeConfig(config);
+  setFlash(req, "ok", agregada ? `IP ${ip} baneada.` : "Esa IP ya estaba en la lista de baneados.");
+  res.redirect("/admin/seguridad");
+});
+
+app.post("/admin/seguridad/desbanear", requireAdmin, (req, res) => {
+  const ip = (req.body.ip || "").trim();
+  const config = readConfig();
+  const eliminada = desbanearIp(config, ip);
+  logActivity(config, eliminada ? `Se desbaneó la IP ${ip}.` : `No se encontró la IP ${ip} en la lista de baneados.`);
+  writeConfig(config);
+  setFlash(req, eliminada ? "ok" : "error", eliminada ? `IP ${ip} desbaneada.` : "Esa IP ya no estaba baneada.");
+  res.redirect("/admin/seguridad");
 });
 
 app.get("/admin/backup", requireAdmin, (req, res) => {
@@ -378,7 +503,7 @@ app.get("/admin/imagenes", requireAdmin, (req, res) => {
 });
 
 app.post("/admin/imagenes/subir", requireAdmin, (req, res) => {
-  subidaImagen.single("imagen")(req, res, (err) => {
+  subidaImagen.single("imagen")(req, res, async (err) => {
     if (err) {
       setFlash(req, "error", "No se pudo subir la imagen. Verifica el tamaño (máximo 8 MB).");
       return res.redirect("/admin/imagenes");
@@ -393,15 +518,22 @@ app.post("/admin/imagenes/subir", requireAdmin, (req, res) => {
     if (!path.extname(nombreFinal)) {
       nombreFinal += extensionOriginal;
     }
-    if (!EXTENSIONES_IMAGEN.includes(path.extname(nombreFinal).toLowerCase())) {
+    const extensionFinal = path.extname(nombreFinal).toLowerCase();
+    if (!EXTENSIONES_IMAGEN.includes(extensionFinal)) {
       setFlash(req, "error", "Formato de imagen no permitido. Usa JPG, PNG, WEBP, GIF o SVG.");
       return res.redirect("/admin/imagenes");
     }
-    fs.writeFileSync(path.join(IMG_DIR, nombreFinal), req.file.buffer);
+    const resultado = await optimizarImagen(req.file.buffer, extensionFinal);
+    fs.writeFileSync(path.join(IMG_DIR, nombreFinal), resultado.buffer);
     const config = readConfig();
     logActivity(config, `Se subió/reemplazó la imagen ${nombreFinal}.`);
     writeConfig(config);
-    setFlash(req, "ok", `Imagen ${nombreFinal} guardada correctamente.`);
+    const mensaje = resultado.optimizado
+      ? `Imagen ${nombreFinal} subida y optimizada (${Math.round(req.file.buffer.length / 1024)} KB → ${Math.round(
+          resultado.buffer.length / 1024
+        )} KB).`
+      : `Imagen ${nombreFinal} guardada correctamente.`;
+    setFlash(req, "ok", mensaje);
     res.redirect("/admin/imagenes");
   });
 });

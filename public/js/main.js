@@ -90,6 +90,41 @@ document.addEventListener("DOMContentLoaded", function () {
           }
         });
       }
+
+      if (config.seo) {
+        if (config.seo.googleAnalyticsId) {
+          cargarGoogleAnalytics(config.seo.googleAnalyticsId);
+        }
+        if (config.seo.metaPixelId) {
+          cargarMetaPixel(config.seo.metaPixelId);
+        }
+      }
     })
     .catch(function () {});
 });
+
+function cargarGoogleAnalytics(id) {
+  var script = document.createElement("script");
+  script.async = true;
+  script.src = "https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(id);
+  document.head.appendChild(script);
+  window.dataLayer = window.dataLayer || [];
+  function gtag() {
+    window.dataLayer.push(arguments);
+  }
+  window.gtag = gtag;
+  gtag("js", new Date());
+  gtag("config", id);
+}
+
+function cargarMetaPixel(id) {
+  window.fbq = window.fbq || function () {
+    (window.fbq.queue = window.fbq.queue || []).push(arguments);
+  };
+  var script = document.createElement("script");
+  script.async = true;
+  script.src = "https://connect.facebook.net/en_US/fbevents.js";
+  document.head.appendChild(script);
+  window.fbq("init", id);
+  window.fbq("track", "PageView");
+}
