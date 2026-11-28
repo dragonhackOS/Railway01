@@ -70,7 +70,7 @@
 <h4>Seminario Menor &mdash; San Felipe de Jesús</h4>
 <p>Periférico Km 34, Jardines del Norte, 97305 Mérida, Yucatán.</p>
 </div>
-<a href="https://www.google.com/maps/search/?api=1&query=Seminario+Conciliar+de+Yucat%C3%A1n+Itzimn%C3%A1+M%C3%A9rida" target="_blank" rel="noopener" class="boton boton-vino">Abrir en Maps <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+<a href="https://www.google.com/maps/search/?api=1&query=Seminario+Conciliar+de+Yucat%C3%A1n+Itzimn%C3%A1+M%C3%A9rida" target="_blank" rel="noopener" class="boton boton-vino" id="enlace-maps">Abrir en Maps <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
 </div>
 </div>
 </div>
@@ -83,6 +83,7 @@
 <div class="rejilla-telefonos">
 <div class="tarjeta-telefono"><span class="icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2C9.5 21 3 14.5 3 6a2 2 0 0 1 2-2z"/></svg></span><div><strong>Seminario Mayor</strong><span id="tel-mayor">+52 999 927 0777</span></div></div>
 <div class="tarjeta-telefono"><span class="icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2C9.5 21 3 14.5 3 6a2 2 0 0 1 2-2z"/></svg></span><div><strong>Seminario Menor</strong><span id="tel-menor">+52 999 943 6025</span></div></div>
+<div class="tarjeta-telefono" id="fila-correo" hidden><span class="icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg></span><div><strong>Correo electrónico</strong><a id="correo-contacto" href="#"></a></div></div>
 </div>
 </div>
 </section>
@@ -96,8 +97,8 @@
 <tr><th>Día</th><th>Atención</th></tr>
 </thead>
 <tbody>
-<tr><td>Lunes a viernes</td><td>08:00 &ndash; 13:00 y 17:00 &ndash; 19:00</td></tr>
-<tr><td>Sábado</td><td>08:00 &ndash; 13:00</td></tr>
+<tr><td>Lunes a viernes</td><td id="horario-semana">08:00 &ndash; 13:00 y 17:00 &ndash; 19:00</td></tr>
+<tr><td>Sábado</td><td id="horario-sabado">08:00 &ndash; 13:00</td></tr>
 </tbody>
 </table>
 </div>

@@ -57,6 +57,29 @@ document.addEventListener("DOMContentLoaded", function () {
           if (id.indexOf("mayor") !== -1) el.textContent = config.contact.phoneMayor;
           if (id.indexOf("menor") !== -1) el.textContent = config.contact.phoneMenor;
         });
+
+        if (config.contact.email) {
+          var filaCorreo = document.getElementById("fila-correo");
+          var enlaceCorreo = document.getElementById("correo-contacto");
+          if (filaCorreo && enlaceCorreo) {
+            enlaceCorreo.textContent = config.contact.email;
+            enlaceCorreo.setAttribute("href", "mailto:" + config.contact.email);
+            filaCorreo.hidden = false;
+          }
+        }
+
+        var horarioSemana = document.getElementById("horario-semana");
+        if (horarioSemana && config.contact.scheduleWeekday) {
+          horarioSemana.textContent = config.contact.scheduleWeekday;
+        }
+        var horarioSabado = document.getElementById("horario-sabado");
+        if (horarioSabado && config.contact.scheduleSaturday) {
+          horarioSabado.textContent = config.contact.scheduleSaturday;
+        }
+        var enlaceMaps = document.getElementById("enlace-maps");
+        if (enlaceMaps && config.contact.mapsUrl) {
+          enlaceMaps.setAttribute("href", config.contact.mapsUrl);
+        }
       }
 
       if (config.social) {

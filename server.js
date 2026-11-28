@@ -3,9 +3,133 @@ const session = require("express-session");
 const bcrypt = require("bcryptjs");
 const path = require("path");
 const crypto = require("crypto");
+const fs = require("fs");
+const multer = require("multer");
+const { execFileSync } = require("child_process");
 
-const { readConfig, writeConfig, publicConfig } = require("./lib/config");
-const { loginPage, dashboardPage, maintenancePage } = require("./lib/templates");
+const {
+  readConfig,
+  writeConfig,
+  publicConfig,
+  touchUpdatedAt,
+  logActivity,
+  contenidoEditable,
+  agregarHistorial,
+  restaurarDesdeHistorial,
+  registrarIntentoFallido,
+  registrarAccesoExitoso,
+  bloqueoActivo,
+  DEFAULT_CONFIG,
+} = require("./lib/config");
+const { loginPage, dashboardPage, editorPage, historialPage, imagenesPage, maintenancePage } = require("./lib/templates");
+
+const ARCHIVOS_EDITABLES = [
+  "pages_index.py",
+  "pages_formacion.py",
+  "pages_formacion_detalle.py",
+  "pages_actividades.py",
+  "pages_donativos.py",
+  "pages_contacto.py",
+  "pages_404.py",
+  "build.py",
+  "public/css/style.css",
+  "public/js/main.js",
+];
+
+const MODULOS_PAGINAS = [
+  "pages_index",
+  "pages_formacion",
+  "pages_formacion_detalle",
+  "pages_actividades",
+  "pages_donativos",
+  "pages_contacto",
+  "pages_404",
+];
+
+const VISTA_PREVIA = {
+  "pages_index.py": "/",
+  "pages_formacion.py": "/formacion.html",
+  "pages_formacion_detalle.py": "/formacion.html",
+  "pages_actividades.py": "/actividades.html",
+  "pages_donativos.py": "/donativos.html",
+  "pages_contacto.py": "/contacto.html",
+  "pages_404.py": "/404.html",
+  "build.py": "/",
+  "public/css/style.css": "/",
+  "public/js/main.js": "/",
+};
+
+const BACKUPS_DIR = path.join(__dirname, "data", "code_backups");
+const MAX_VERSIONES_ARCHIVO = 8;
+const IMG_DIR = path.join(__dirname, "public", "assets", "img");
+const EXTENSIONES_IMAGEN = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"];
+
+function rutaArchivoEditable(nombre) {
+  if (!ARCHIVOS_EDITABLES.includes(nombre)) return null;
+  return path.join(__dirname, nombre);
+}
+
+function carpetaBackup(archivo) {
+  return path.join(BACKUPS_DIR, archivo.replace(/\//g, "__"));
+}
+
+function respaldarArchivo(archivo, contenidoAnterior) {
+  const carpeta = carpetaBackup(archivo);
+  fs.mkdirSync(carpeta, { recursive: true });
+  fs.writeFileSync(path.join(carpeta, `${Date.now()}.bak`), contenidoAnterior, "utf8");
+  const versiones = fs
+    .readdirSync(carpeta)
+    .filter((nombre) => nombre.endsWith(".bak"))
+    .sort((a, b) => Number(a.replace(".bak", "")) - Number(b.replace(".bak", "")));
+  if (versiones.length > MAX_VERSIONES_ARCHIVO) {
+    versiones
+      .slice(0, versiones.length - MAX_VERSIONES_ARCHIVO)
+      .forEach((nombre) => fs.unlinkSync(path.join(carpeta, nombre)));
+  }
+}
+
+function listarVersiones(archivo) {
+  const carpeta = carpetaBackup(archivo);
+  if (!fs.existsSync(carpeta)) return [];
+  return fs
+    .readdirSync(carpeta)
+    .filter((nombre) => nombre.endsWith(".bak"))
+    .sort((a, b) => Number(b.replace(".bak", "")) - Number(a.replace(".bak", "")))
+    .map((nombre) => ({ id: nombre, marcaMs: Number(nombre.replace(".bak", "")) }));
+}
+
+function rutaVersion(archivo, id) {
+  if (!/^[0-9]+\.bak$/.test(id || "")) return null;
+  const ruta = path.join(carpetaBackup(archivo), id);
+  if (!fs.existsSync(ruta)) return null;
+  return ruta;
+}
+
+function guardarYReconstruir(archivo, contenidoNuevo) {
+  const ruta = rutaArchivoEditable(archivo);
+  const contenidoAnterior = fs.existsSync(ruta) ? fs.readFileSync(ruta, "utf8") : "";
+  respaldarArchivo(archivo, contenidoAnterior);
+  fs.writeFileSync(ruta, contenidoNuevo, "utf8");
+  if (!archivo.endsWith(".py")) {
+    return { ok: true, mensaje: `Se guardó ${archivo}.` };
+  }
+  try {
+    execFileSync("python3", ["-c", `import ${MODULOS_PAGINAS.join(", ")}`], { cwd: __dirname, stdio: "pipe" });
+    return { ok: true, mensaje: `Se guardó ${archivo}. El sitio se reconstruyó correctamente.` };
+  } catch (error) {
+    const detalle = error.stderr ? error.stderr.toString() : error.message;
+    return { ok: false, mensaje: `Se guardó ${archivo}, pero hubo un error al reconstruir el sitio: ${detalle}` };
+  }
+}
+
+function nombreSeguro(nombre) {
+  return path.basename(nombre).replace(/[^a-zA-Z0-9._-]/g, "-");
+}
+
+const subidaImagen = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024 },
+});
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -29,6 +153,10 @@ function requireAdmin(req, res, next) {
   return res.redirect("/admin/login");
 }
 
+function setFlash(req, type, message) {
+  req.session.flash = { type, message };
+}
+
 app.get("/api/site-config", (req, res) => {
   const config = readConfig();
   res.json(publicConfig(config));
@@ -43,11 +171,27 @@ app.get("/admin/login", (req, res) => {
 
 app.post("/admin/login", (req, res) => {
   const config = readConfig();
+  const minutosBloqueo = bloqueoActivo(config);
+  if (minutosBloqueo) {
+    return res
+      .status(423)
+      .send(loginPage(`Acceso bloqueado temporalmente por varios intentos fallidos. Intenta de nuevo en ${minutosBloqueo} minuto(s).`));
+  }
   const password = req.body.password || "";
   const valid = config.adminPasswordHash && bcrypt.compareSync(password, config.adminPasswordHash);
   if (!valid) {
-    return res.status(401).send(loginPage("Contraseña incorrecta."));
+    registrarIntentoFallido(config);
+    const minutosNuevoBloqueo = bloqueoActivo(config);
+    logActivity(config, minutosNuevoBloqueo ? "Se bloqueó el acceso por varios intentos fallidos." : "Intento de acceso fallido.");
+    writeConfig(config);
+    const mensaje = minutosNuevoBloqueo
+      ? `Demasiados intentos fallidos. Acceso bloqueado por ${minutosNuevoBloqueo} minuto(s).`
+      : "Contraseña incorrecta.";
+    return res.status(401).send(loginPage(mensaje));
   }
+  registrarAccesoExitoso(config);
+  logActivity(config, "Inicio de sesión de administrador.");
+  writeConfig(config);
   req.session.isAdmin = true;
   res.redirect("/admin");
 });
@@ -65,14 +209,14 @@ app.get("/admin", requireAdmin, (req, res) => {
   res.send(dashboardPage(config, flash));
 });
 
-function setFlash(req, type, message) {
-  req.session.flash = { type, message };
-}
-
 app.post("/admin/config/mantenimiento", requireAdmin, (req, res) => {
   const config = readConfig();
+  const antes = contenidoEditable(config);
   config.maintenanceMode = req.body.maintenanceMode === "on";
   config.maintenanceMessage = (req.body.maintenanceMessage || "").trim() || config.maintenanceMessage;
+  agregarHistorial(config, antes, "Estado del sitio");
+  touchUpdatedAt(config, "mantenimiento");
+  logActivity(config, config.maintenanceMode ? "Se activó el modo mantenimiento." : "Se desactivó el modo mantenimiento.");
   writeConfig(config);
   setFlash(req, "ok", config.maintenanceMode ? "El sitio ahora está en mantenimiento." : "El sitio está en línea nuevamente.");
   res.redirect("/admin");
@@ -80,8 +224,12 @@ app.post("/admin/config/mantenimiento", requireAdmin, (req, res) => {
 
 app.post("/admin/config/banner", requireAdmin, (req, res) => {
   const config = readConfig();
+  const antes = contenidoEditable(config);
   config.bannerEnabled = req.body.bannerEnabled === "on";
   config.bannerMessage = (req.body.bannerMessage || "").trim();
+  agregarHistorial(config, antes, "Banner de anuncio");
+  touchUpdatedAt(config, "banner");
+  logActivity(config, "Se actualizó el banner de anuncio.");
   writeConfig(config);
   setFlash(req, "ok", "Banner actualizado correctamente.");
   res.redirect("/admin");
@@ -89,22 +237,188 @@ app.post("/admin/config/banner", requireAdmin, (req, res) => {
 
 app.post("/admin/config/contacto", requireAdmin, (req, res) => {
   const config = readConfig();
+  const antes = contenidoEditable(config);
   config.contact.phoneMayor = (req.body.phoneMayor || "").trim() || config.contact.phoneMayor;
   config.contact.phoneMenor = (req.body.phoneMenor || "").trim() || config.contact.phoneMenor;
+  config.contact.email = (req.body.email || "").trim();
+  config.contact.scheduleWeekday = (req.body.scheduleWeekday || "").trim() || config.contact.scheduleWeekday;
+  config.contact.scheduleSaturday = (req.body.scheduleSaturday || "").trim() || config.contact.scheduleSaturday;
+  config.contact.mapsUrl = (req.body.mapsUrl || "").trim() || config.contact.mapsUrl;
+  agregarHistorial(config, antes, "Información de contacto");
+  touchUpdatedAt(config, "contacto");
+  logActivity(config, "Se actualizó la información de contacto.");
   writeConfig(config);
-  setFlash(req, "ok", "Teléfonos de contacto actualizados.");
+  setFlash(req, "ok", "Información de contacto actualizada.");
   res.redirect("/admin");
 });
 
 app.post("/admin/config/redes", requireAdmin, (req, res) => {
   const config = readConfig();
+  const antes = contenidoEditable(config);
   config.social.facebook = (req.body.facebook || "#").trim();
   config.social.instagram = (req.body.instagram || "#").trim();
   config.social.youtube = (req.body.youtube || "#").trim();
   config.social.whatsapp = (req.body.whatsapp || "#").trim();
+  agregarHistorial(config, antes, "Redes sociales");
+  touchUpdatedAt(config, "redes");
+  logActivity(config, "Se actualizaron las redes sociales.");
   writeConfig(config);
   setFlash(req, "ok", "Redes sociales actualizadas.");
   res.redirect("/admin");
+});
+
+app.get("/admin/backup", requireAdmin, (req, res) => {
+  const config = readConfig();
+  const safeConfig = { ...config, adminPasswordHash: undefined };
+  res.setHeader("Content-Disposition", "attachment; filename=seminario-config-respaldo.json");
+  res.setHeader("Content-Type", "application/json");
+  res.send(JSON.stringify(safeConfig, null, 2));
+});
+
+app.post("/admin/restaurar", requireAdmin, (req, res) => {
+  const config = readConfig();
+  const restaurado = {
+    ...DEFAULT_CONFIG,
+    adminPasswordHash: config.adminPasswordHash,
+    activityLog: config.activityLog || [],
+    history: config.history || [],
+    loginSecurity: config.loginSecurity,
+  };
+  logActivity(restaurado, "Se restauraron los valores predeterminados del sitio.");
+  writeConfig(restaurado);
+  setFlash(req, "ok", "Se restauraron los valores predeterminados. La contraseña de administrador no cambió.");
+  res.redirect("/admin");
+});
+
+app.get("/admin/historial", requireAdmin, (req, res) => {
+  const config = readConfig();
+  const flash = req.session.flash || null;
+  req.session.flash = null;
+  res.send(historialPage(config.history || [], flash));
+});
+
+app.post("/admin/historial/deshacer", requireAdmin, (req, res) => {
+  const config = readConfig();
+  const antes = contenidoEditable(config);
+  const exito = restaurarDesdeHistorial(config, req.body.id);
+  if (!exito) {
+    setFlash(req, "error", "Esa versión del historial ya no está disponible.");
+    return res.redirect("/admin/historial");
+  }
+  agregarHistorial(config, antes, "Antes de deshacer un cambio");
+  logActivity(config, "Se deshizo un cambio desde el historial.");
+  writeConfig(config);
+  setFlash(req, "ok", "Se restauró la configuración anterior.");
+  res.redirect("/admin/historial");
+});
+
+app.get("/admin/editor", requireAdmin, (req, res) => {
+  const archivo = ARCHIVOS_EDITABLES.includes(req.query.archivo) ? req.query.archivo : ARCHIVOS_EDITABLES[0];
+  const ruta = rutaArchivoEditable(archivo);
+  const contenido = fs.readFileSync(ruta, "utf8");
+  const flash = req.session.flash || null;
+  req.session.flash = null;
+  res.send(editorPage(ARCHIVOS_EDITABLES, archivo, contenido, flash, VISTA_PREVIA[archivo] || "/", listarVersiones(archivo)));
+});
+
+app.post("/admin/editor/guardar", requireAdmin, (req, res) => {
+  const archivo = req.body.archivo;
+  const ruta = rutaArchivoEditable(archivo);
+  if (!ruta) {
+    setFlash(req, "error", "Archivo no válido.");
+    return res.redirect("/admin/editor");
+  }
+  const resultado = guardarYReconstruir(archivo, req.body.contenido || "");
+  const config = readConfig();
+  logActivity(
+    config,
+    resultado.ok ? `Se editó el archivo ${archivo} desde el editor de código.` : `Error al reconstruir el sitio tras editar ${archivo}.`
+  );
+  writeConfig(config);
+  setFlash(req, resultado.ok ? "ok" : "error", resultado.mensaje);
+  res.redirect(`/admin/editor?archivo=${encodeURIComponent(archivo)}`);
+});
+
+app.post("/admin/editor/restaurar", requireAdmin, (req, res) => {
+  const archivo = req.body.archivo;
+  const ruta = rutaArchivoEditable(archivo);
+  if (!ruta) {
+    setFlash(req, "error", "Archivo no válido.");
+    return res.redirect("/admin/editor");
+  }
+  const rutaVersionArchivo = rutaVersion(archivo, req.body.version);
+  if (!rutaVersionArchivo) {
+    setFlash(req, "error", "Esa versión ya no está disponible.");
+    return res.redirect(`/admin/editor?archivo=${encodeURIComponent(archivo)}`);
+  }
+  const contenidoVersion = fs.readFileSync(rutaVersionArchivo, "utf8");
+  const resultado = guardarYReconstruir(archivo, contenidoVersion);
+  const config = readConfig();
+  logActivity(
+    config,
+    resultado.ok ? `Se restauró una versión anterior de ${archivo}.` : `Error al restaurar una versión anterior de ${archivo}.`
+  );
+  writeConfig(config);
+  setFlash(req, resultado.ok ? "ok" : "error", resultado.mensaje);
+  res.redirect(`/admin/editor?archivo=${encodeURIComponent(archivo)}`);
+});
+
+app.get("/admin/imagenes", requireAdmin, (req, res) => {
+  const archivos = fs
+    .readdirSync(IMG_DIR)
+    .filter((nombre) => EXTENSIONES_IMAGEN.includes(path.extname(nombre).toLowerCase()))
+    .map((nombre) => {
+      const stats = fs.statSync(path.join(IMG_DIR, nombre));
+      return { nombre, tamano: stats.size, modificado: stats.mtime.toISOString(), url: `/assets/img/${nombre}` };
+    })
+    .sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const flash = req.session.flash || null;
+  req.session.flash = null;
+  res.send(imagenesPage(archivos, flash));
+});
+
+app.post("/admin/imagenes/subir", requireAdmin, (req, res) => {
+  subidaImagen.single("imagen")(req, res, (err) => {
+    if (err) {
+      setFlash(req, "error", "No se pudo subir la imagen. Verifica el tamaño (máximo 8 MB).");
+      return res.redirect("/admin/imagenes");
+    }
+    if (!req.file) {
+      setFlash(req, "error", "Selecciona una imagen para subir.");
+      return res.redirect("/admin/imagenes");
+    }
+    const extensionOriginal = path.extname(req.file.originalname).toLowerCase();
+    const destinoSolicitado = (req.body.nombreDestino || "").trim();
+    let nombreFinal = nombreSeguro(destinoSolicitado || req.file.originalname);
+    if (!path.extname(nombreFinal)) {
+      nombreFinal += extensionOriginal;
+    }
+    if (!EXTENSIONES_IMAGEN.includes(path.extname(nombreFinal).toLowerCase())) {
+      setFlash(req, "error", "Formato de imagen no permitido. Usa JPG, PNG, WEBP, GIF o SVG.");
+      return res.redirect("/admin/imagenes");
+    }
+    fs.writeFileSync(path.join(IMG_DIR, nombreFinal), req.file.buffer);
+    const config = readConfig();
+    logActivity(config, `Se subió/reemplazó la imagen ${nombreFinal}.`);
+    writeConfig(config);
+    setFlash(req, "ok", `Imagen ${nombreFinal} guardada correctamente.`);
+    res.redirect("/admin/imagenes");
+  });
+});
+
+app.post("/admin/imagenes/eliminar", requireAdmin, (req, res) => {
+  const nombre = nombreSeguro(req.body.nombre || "");
+  const ruta = path.join(IMG_DIR, nombre);
+  if (!nombre || !fs.existsSync(ruta)) {
+    setFlash(req, "error", "Esa imagen ya no existe.");
+    return res.redirect("/admin/imagenes");
+  }
+  fs.unlinkSync(ruta);
+  const config = readConfig();
+  logActivity(config, `Se eliminó la imagen ${nombre}.`);
+  writeConfig(config);
+  setFlash(req, "ok", `Imagen ${nombre} eliminada.`);
+  res.redirect("/admin/imagenes");
 });
 
 app.post("/admin/password", requireAdmin, (req, res) => {
@@ -124,6 +438,7 @@ app.post("/admin/password", requireAdmin, (req, res) => {
     return res.redirect("/admin");
   }
   config.adminPasswordHash = bcrypt.hashSync(newPassword, 10);
+  logActivity(config, "Se cambió la contraseña de administrador.");
   writeConfig(config);
   req.session.destroy(() => {});
   res.redirect("/admin/login");

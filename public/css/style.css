@@ -970,6 +970,16 @@ h1, h2, h3, h4 {
   border: 1px solid rgba(201, 162, 39, 0.25);
 }
 
+.tarjeta-telefono[hidden] {
+  display: none;
+}
+
+.tarjeta-telefono a {
+  color: var(--vino);
+  text-decoration: none;
+  font-weight: 600;
+}
+
 .tarjeta-telefono .icono {
   width: 44px;
   height: 44px;
